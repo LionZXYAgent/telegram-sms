@@ -65,7 +65,7 @@ jobs:
         run: |
           ./gradlew --no-daemon :app:copy_language_pack
           ./gradlew --no-daemon -PgmailRelayApk=true :app:assembleRelease :app:lintVitalRelease \
-            :app:testReleaseUnitTest --tests 'com.qwe7002.telegram_sms.static_class.GmailRelayTest'
+            :app:testDebugUnitTest --tests 'com.qwe7002.telegram_sms.static_class.GmailRelayTest'
           apk=app/build/outputs/apk/release/app-release-unsigned.apk
           tools="$ANDROID_HOME/build-tools/36.1.0"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
