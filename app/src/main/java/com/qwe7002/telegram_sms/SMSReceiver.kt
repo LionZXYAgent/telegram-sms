@@ -14,6 +14,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.github.sumimakito.codeauxlib.CodeauxLibPortable
 import com.qwe7002.telegram_sms.data_structure.telegram.RequestMessage
+import com.qwe7002.telegram_sms.static_class.GmailRelay
 import com.qwe7002.telegram_sms.static_class.Other
 import com.qwe7002.telegram_sms.static_class.Phone
 import com.qwe7002.telegram_sms.static_class.SMS
@@ -239,12 +240,20 @@ class SMSReceiver : BroadcastReceiver() {
             mapOf("SIM" to dualSim, "From" to messageAddress, "Content" to textContent, "Time" to messageTime)
         requestBody.text = Template.render(context, "TPL_received_sms", values)
         val requestBodyText = Template.render(context, "TPL_received_sms", rawValues)
+        val gmailSender = messageAddress.takeIf {
+            !isTrustedPhone && !isVerificationCode && GmailRelay.load(context)?.allows(it) == true &&
+                // Check independently of Telegram’s optional code-highlighting preference.
+                // A detector failure should not block forwarding to Telegram.
+                runCatching { CodeauxLibPortable.find(context, textContent) == null }.getOrDefault(false)
+        }
         CcSendJob.startJob(
             context,
             CcType.SMS,
             context.getString(R.string.receive_sms_title),
             requestBodyText,
-            verificationCode
+            verificationCode,
+            gmailSender = gmailSender,
+            gmailMessage = textContent.takeIf { gmailSender != null }
         )
 
         TelegramApi.sendMessage(

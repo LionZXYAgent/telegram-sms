@@ -30,6 +30,7 @@ fun getGitBranch(): String {
 
 // Get the branch name before configuring Android, so we can use it directly later.
 val currentBranch = getGitBranch()
+val gmailRelayApk = providers.gradleProperty("gmailRelayApk").orNull == "true"
 
 plugins {
     id("com.android.application")
@@ -44,6 +45,8 @@ android {
         targetSdk = 36
         versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 1
         versionName = System.getenv("VERSION_NAME") ?: "Debug"
+        buildConfigField("boolean", "GMAIL_RELAY_APK", gmailRelayApk.toString())
+        manifestPlaceholders["applicationLabel"] = if (gmailRelayApk) "Telegram SMS Relay" else "@string/app_name"
     }
     
 /*    androidResources {
@@ -78,7 +81,9 @@ android {
             isDebuggable = false
             isMinifyEnabled = false
             isShrinkResources = false
-            if (currentBranch == "nightly") {
+            if (gmailRelayApk) {
+                applicationIdSuffix = ".gmailrelay"
+            } else if (currentBranch == "nightly") {
                 applicationIdSuffix = ".nightly"
             }
 

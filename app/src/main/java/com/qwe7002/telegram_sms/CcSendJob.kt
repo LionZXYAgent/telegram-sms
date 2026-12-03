@@ -18,6 +18,7 @@ import com.qwe7002.telegram_sms.data_structure.CcSendService
 import com.qwe7002.telegram_sms.data_structure.Entry
 import com.qwe7002.telegram_sms.data_structure.Request as HarRequest
 import com.qwe7002.telegram_sms.static_class.CcSend
+import com.qwe7002.telegram_sms.static_class.GmailRelay
 import com.qwe7002.telegram_sms.static_class.JobIds
 import com.qwe7002.telegram_sms.static_class.Network
 import com.qwe7002.telegram_sms.value.CcType
@@ -40,6 +41,9 @@ class CcSendJob : JobService() {
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_MESSAGE = "message"
         private const val EXTRA_VERIFICATION_CODE = "verification_code"
+        private const val EXTRA_EXISTING_COPY = "existing_copy"
+        private const val EXTRA_GMAIL_SENDER = "gmail_sender"
+        private const val EXTRA_GMAIL_MESSAGE = "gmail_message"
         
         private val gson = Gson()
         private val executor = Executors.newSingleThreadExecutor()
@@ -61,16 +65,28 @@ class CcSendJob : JobService() {
             type: Int,
             title: String,
             message: String,
-            verificationCode: String = ""
+            verificationCode: String = "",
+            gmailSender: String? = null,
+            gmailMessage: String? = null
         ) {
-            if (!checkType(type)) return
+            val configuredCopy = checkType(type)
+            val relaySender = gmailSender?.takeIf {
+                type == CcType.SMS && gmailMessage != null && verificationCode.isEmpty() &&
+                    GmailRelay.load(context)?.allows(it) == true
+            }
+            if (!configuredCopy && relaySender == null) return
             
             val jobScheduler = context.getSystemService(JOB_SCHEDULER_SERVICE) as JobScheduler
             val jobId = JobIds.nextCarbonCopyId()
             
             val extras = PersistableBundle().apply {
                 putString(EXTRA_TITLE, title)
-                putString(EXTRA_MESSAGE, message)
+                if (configuredCopy) putString(EXTRA_MESSAGE, message)
+                putBoolean(EXTRA_EXISTING_COPY, configuredCopy)
+                if (relaySender != null) {
+                    putString(EXTRA_GMAIL_SENDER, relaySender)
+                    putString(EXTRA_GMAIL_MESSAGE, gmailMessage)
+                }
                 if (verificationCode.isNotEmpty()) {
                     putString(EXTRA_VERIFICATION_CODE, verificationCode)
                 }
@@ -123,12 +139,30 @@ class CcSendJob : JobService() {
         
         val finalTitle = title
         val finalVerificationCode = verificationCode
+        // Older persisted jobs predate this flag and are existing Carbon Copy jobs only.
+        val configuredCopy = extras.getBoolean(EXTRA_EXISTING_COPY, true)
+        val relaySender = extras.getString(EXTRA_GMAIL_SENDER)
+        val relayMessage = extras.getString(EXTRA_GMAIL_MESSAGE)
         
         executor.execute {
             try {
-                processSendJob(finalTitle, message, finalVerificationCode)
+                if (configuredCopy) processSendJob(finalTitle, message, finalVerificationCode)
             } catch (e: Exception) {
                 Log.e(logTag, "ccSendJob: unexpected error while sending.", e)
+            }
+            try {
+                if (relaySender != null && relayMessage != null) {
+                    val settings = GmailRelay.load(applicationContext)
+                    if (settings?.allows(relaySender) == true) {
+                        val preferences = MMKV.defaultMMKV()
+                        val client = Network.getOkhttpObj(preferences.getBoolean("doh_switch", true))
+                        if (!GmailRelay.send(client, settings, relaySender, relayMessage)) {
+                            Log.w(logTag, "Gmail relay delivery failed.")
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                Log.w(logTag, "Gmail relay delivery failed.")
             } finally {
                 jobFinished(params, false)
             }

@@ -50,6 +50,7 @@ import com.qwe7002.telegram_sms.data_structure.ScannerJson
 import com.qwe7002.telegram_sms.data_structure.telegram.PollingBody
 import com.qwe7002.telegram_sms.data_structure.telegram.ReplyMarkupKeyboard
 import com.qwe7002.telegram_sms.data_structure.telegram.RequestMessage
+import com.qwe7002.telegram_sms.static_class.GmailRelay
 import com.qwe7002.telegram_sms.static_class.Network.buildUrl
 import com.qwe7002.telegram_sms.static_class.Network.getOkhttpObj
 import com.qwe7002.telegram_sms.static_class.Network.getUrl
@@ -721,6 +722,7 @@ class MainActivity : AppCompatActivity() {
      *    reports every outcome (success, up to date, and each failure) through the UI.
      */
     private fun checkUpdate(silent: Boolean) {
+        if (BuildConfig.GMAIL_RELAY_APK) return // Upstream APKs have a different package/signature.
         if (BuildConfig.DEBUG) {
             Log.i(logTag, "checkUpdate: skipped on debug build")
             if (!silent) showErrorDialog("Debug version can not check update.")
@@ -910,6 +912,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.main_menu, menu)
+        if (BuildConfig.GMAIL_RELAY_APK) menu.findItem(R.id.check_update_menu_item).isVisible = false
+        menu.add(GmailRelay.SERVICE_NAME).setOnMenuItemClickListener {
+            startActivity(Intent(this, CcActivity::class.java).putExtra(CcActivity.OPEN_GMAIL_RELAY, true))
+            true
+        }
         if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.M) {
             val setProxyItem = menu.findItem(R.id.set_proxy_menu_item)
             setProxyItem.isVisible = false

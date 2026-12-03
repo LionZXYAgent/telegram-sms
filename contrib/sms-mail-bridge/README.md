@@ -7,6 +7,44 @@ for each matched rule, not the original SMS. It does not send verification codes
 reset links, card data, or other incoming text on to email. Unmatched messages
 are silently dropped.
 
+## Optional preconfigured Android APK
+
+The fork adds **⋮ → Gmail relay** to the main app screen. Paste the relay
+token from your private configuration and enter the exact originating IDs you
+want (for example, a parcel sender ID and/or a full phone number). Tap **OK**.
+The HTTPS destination is already set. You do not need to import a HAR,
+enable the general Carbon Copy SMS switch, or change the Telegram destination.
+Without a saved token and allowlist, the relay is off. To turn it off,
+open **Gmail relay** and delete the configuration.
+
+The sideload build uses the separate Android package
+`com.qwe7002.telegram_sms.gmailrelay`. It cannot read or replace the
+installed official app's data. To migrate, use **Transfer Configuration**
+in the old and new apps or re-enter your Telegram bot/chat settings directly in
+the new app. Don't run both apps as SMS forwarders during normal use: after
+setting up the new app, force-stop the old one or remove its SMS permission.
+You can leave it installed for rollback. The optional relay token isn't included
+in Telegram SMS configuration exports.
+
+To rebuild the separate package using your own Android signing key:
+
+```sh
+git submodule update --init --recursive
+./gradlew :app:copy_language_pack
+./gradlew -PgmailRelayApk=true :app:testDebugUnitTest --tests "*GmailRelayTest"
+./gradlew -PgmailRelayApk=true :app:assembleRelease
+```
+
+The default release output is unsigned. Sign it with your own release key
+using Android Build Tools. Keep the same key for future in-place updates;
+signing with a different key requires uninstalling the relay APK first.
+This package does not offer upstream APK updates because they cannot replace it.
+
+The Android preset rejects non-allowlisted senders and detected verification
+messages before attempting the second destination. SMS sender IDs can be spoofed;
+only use this for informational alerts, never authorisation. The relay still
+does its own rule matching and never includes original message text in email.
+
 ## Deploy
 
 1. Build this directory as a container, or run `python3 relay.py` on a dedicated

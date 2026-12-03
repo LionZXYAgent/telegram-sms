@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.util.Log
 import android.view.Menu
@@ -20,6 +21,7 @@ import android.view.ViewGroup
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
@@ -38,6 +40,7 @@ import com.qwe7002.telegram_sms.data_structure.CcSendService
 import com.qwe7002.telegram_sms.data_structure.HAR
 import com.qwe7002.telegram_sms.data_structure.config.CcConfig
 import com.qwe7002.telegram_sms.static_class.Crypto
+import com.qwe7002.telegram_sms.static_class.GmailRelay
 import com.qwe7002.telegram_sms.static_class.Network
 import com.qwe7002.telegram_sms.static_class.Template
 import com.qwe7002.telegram_sms.value.RESULT_CONFIG_JSON
@@ -50,6 +53,10 @@ import java.io.IOException
 
 @Suppress("NAME_SHADOWING")
 class CcActivity : AppCompatActivity() {
+    companion object {
+        const val OPEN_GMAIL_RELAY = "open_gmail_relay"
+    }
+
     private val logTag = "${TAG}.CcActivity"
     private lateinit var listAdapter: ArrayAdapter<CcSendService>
     private lateinit var serviceList: ArrayList<CcSendService>
@@ -156,6 +163,10 @@ class CcActivity : AppCompatActivity() {
                     .show()
             }
 
+        if (savedInstanceState == null && intent.getBooleanExtra(OPEN_GMAIL_RELAY, false)) {
+            showGmailRelay()
+        }
+
         fab.setOnClickListener {
             val dialog = inflater.inflate(R.layout.set_cc_layout, null)
             val webhook = dialog.findViewById<EditText>(R.id.har_editview)
@@ -212,7 +223,60 @@ class CcActivity : AppCompatActivity() {
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menuInflater.inflate(R.menu.cc_menu, menu)
+        menu.add(GmailRelay.SERVICE_NAME).setOnMenuItemClickListener {
+            showGmailRelay()
+            true
+        }
         return true
+    }
+
+    @SuppressLint("SetTextI18n")
+    private fun showGmailRelay() {
+        val current = GmailRelay.load(this)
+        val horizontalPadding = (24 * resources.displayMetrics.density).toInt()
+        val fields = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(horizontalPadding, 0, horizontalPadding, 0)
+        }
+        val token = EditText(this).apply {
+            hint = if (current == null) "Relay token" else "Relay token (leave blank to keep)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            isSaveEnabled = false
+            setSingleLine(true)
+        }
+        val senders = EditText(this).apply {
+            hint = "Allowed SMS senders (comma separated)"
+            inputType = InputType.TYPE_CLASS_TEXT
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setText(current?.senders?.sorted()?.joinToString(", ").orEmpty())
+        }
+        fields.addView(token)
+        fields.addView(senders)
+        val builder = AlertDialog.Builder(this)
+            .setTitle(GmailRelay.SERVICE_NAME)
+            .setMessage(
+                "Copies messages from the listed senders to your private relay. " +
+                    "Gmail receives only configured summaries. Telegram stays unchanged.\n\n" +
+                    GmailRelay.URL
+            )
+            .setView(fields)
+            .setPositiveButton(R.string.ok_button, null)
+            .setNegativeButton(R.string.cancel_button, null)
+        if (current != null) {
+            builder.setNeutralButton(R.string.delete_button) { _, _ -> GmailRelay.store(this, null) }
+        }
+        val dialog = builder.show()
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val secret = token.text.toString().ifBlank { current?.token.orEmpty() }
+            val settings = GmailRelay.settingsFromInput(secret, senders.text.toString())
+            if (settings == null) {
+                token.error = "Enter a valid token and at least one exact sender."
+            } else {
+                GmailRelay.store(this, settings)
+                dialog.dismiss()
+            }
+        }
     }
 
     @SuppressLint("NonConstantResourceId", "SetTextI18n")
