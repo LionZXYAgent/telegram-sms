@@ -1,0 +1,112 @@
+# Example only. Replace the image (prefer a digest) and hostname, and create
+# the sms-mail-bridge-config Secret in the private SOPS repository first.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sms-mail-bridge
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sms-mail-bridge
+  namespace: sms-mail-bridge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: sms-mail-bridge
+  template:
+    metadata:
+      labels:
+        app: sms-mail-bridge
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: relay
+          image: registry.example.invalid/sms-mail-bridge:replace-before-deploy
+          envFrom:
+            - secretRef:
+                name: sms-mail-bridge-config
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            timeoutSeconds: 2
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              memory: 96Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sms-mail-bridge
+  namespace: sms-mail-bridge
+spec:
+  selector:
+    app: sms-mail-bridge
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: sms-request-limit
+  namespace: sms-mail-bridge
+spec:
+  buffering:
+    maxRequestBodyBytes: 16384
+    memRequestBodyBytes: 16384
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: sms-rate-limit
+  namespace: sms-mail-bridge
+spec:
+  rateLimit:
+    average: 10
+    period: 1m
+    burst: 4
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: sms-mail-bridge
+  namespace: sms-mail-bridge
+spec:
+  entryPoints: [websecure]
+  routes:
+    - kind: Rule
+      match: Host(`sms-bridge.example.invalid`) && Path(`/v1/sms-alert`) && Method(`POST`)
+      middlewares:
+        - name: sms-rate-limit
+        - name: sms-request-limit
+      services:
+        - name: sms-mail-bridge
+          port: 8080
+  tls: {}
