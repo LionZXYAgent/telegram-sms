@@ -1,0 +1,142 @@
+name: Publish Telegram SMS Relay
+
+# Branch pushes validate the build; only relay-vX.Y.Z tags publish.
+on:
+  push:
+    branches:
+      - codex/sms-gmail-bridge
+    tags:
+      - 'relay-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: relay-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'LionZXYAgent/telegram-sms'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      CI_COMMIT_REF_NAME: ${{ github.ref_name }}
+    steps:
+      - name: Checkout with pinned submodules
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate tag and set Android version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^relay-v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]; then
+              echo "::error::Use a relay-vX.Y.Z tag (0–999 per component, no leading zeros)."
+              exit 1
+            fi
+            major="${BASH_REMATCH[1]}"
+            minor="${BASH_REMATCH[2]}"
+            patch="${BASH_REMATCH[3]}"
+            git merge-base --is-ancestor HEAD refs/remotes/origin/codex/sms-gmail-bridge || {
+              echo "::error::Tag a commit on the relay branch."
+              exit 1
+            }
+            version_code=$((2 + major * 1000000 + minor * 1000 + patch))
+            version_name="${GITHUB_REF_NAME#relay-v}"
+          else
+            version_code=2
+            version_name=ci
+          fi
+          printf 'VERSION_CODE=%s\nVERSION_NAME=%s\n' "$version_code" "$version_name" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 21 and Android SDK
+        shell: bash
+        run: |
+          printf 'JAVA_HOME=%s\n' "$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          printf '%s/bin\n' "$JAVA_HOME_21_X64" >> "$GITHUB_PATH"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-36" "build-tools;36.1.0"
+
+      - name: Build and test the relay APK without secrets
+        shell: bash
+        run: |
+          ./gradlew --no-daemon :app:copy_language_pack
+          ./gradlew --no-daemon -PgmailRelayApk=true :app:assembleRelease :app:lintVitalRelease \
+            :app:testReleaseUnitTest --tests 'com.qwe7002.telegram_sms.static_class.GmailRelayTest'
+          apk=app/build/outputs/apk/release/app-release-unsigned.apk
+          tools="$ANDROID_HOME/build-tools/36.1.0"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.qwe7002.telegram_sms.gmailrelay' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" "$RUNNER_TEMP/badging"
+          if grep -Fxq application-debuggable "$RUNNER_TEMP/badging"; then
+            echo "::error::Refusing to publish a debuggable APK."
+            exit 1
+          fi
+
+      - name: Stage unsigned APK for signing
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: relay-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download unsigned APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: relay-unsigned
+
+      - name: Install signing tools
+        shell: bash
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;36.1.0"
+
+      - name: Sign, verify, and checksum APK
+        shell: bash
+        env:
+          RELAY_KEYSTORE_BASE64: ${{ secrets.RELAY_KEYSTORE_BASE64 }}
+          RELAY_KEYSTORE_PASSWORD: ${{ secrets.RELAY_KEYSTORE_PASSWORD }}
+          SIGNER_SHA256: 84b213e2936d7e9c09e849064f2cef11802ba9a7582a5b23489fec0e5ad87eb4
+        run: |
+          : "${RELAY_KEYSTORE_BASE64:?Set the RELAY_KEYSTORE_BASE64 Actions secret}"
+          : "${RELAY_KEYSTORE_PASSWORD:?Set the RELAY_KEYSTORE_PASSWORD Actions secret}"
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          printf '%s' "$RELAY_KEYSTORE_BASE64" | base64 --decode > "$work/relay.p12"
+          unset RELAY_KEYSTORE_BASE64
+          tools="$ANDROID_HOME/build-tools/36.1.0"
+          "$tools/zipalign" -P 16 -f 4 app-release-unsigned.apk "$work/aligned.apk"
+          "$tools/apksigner" sign --ks "$work/relay.p12" --ks-type PKCS12 \
+            --ks-key-alias relay-release --ks-pass env:RELAY_KEYSTORE_PASSWORD \
+            --v4-signing-enabled false --out telegram-sms-relay.apk "$work/aligned.apk"
+          unset RELAY_KEYSTORE_PASSWORD
+          "$tools/zipalign" -c -P 16 4 telegram-sms-relay.apk
+          "$tools/apksigner" verify --print-certs telegram-sms-relay.apk > "$work/certs"
+          actual="$(sed -n 's/^Signer #[0-9]* certificate SHA-256 digest: //p' "$work/certs")"
+          if [[ "$actual" != "$SIGNER_SHA256" ]]; then
+            echo "::error::Signing key does not match the original relay APK."
+            exit 1
+          fi
+          sha256sum telegram-sms-relay.apk > telegram-sms-relay.apk.sha256
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Telegram SMS Relay ${GITHUB_REF_NAME#relay-v}" \
+            --notes 'Signed Android APK for the Gmail relay fork. Existing installs of Telegram SMS Relay can update in place. The original Telegram SMS app is a separate package.' \
+            telegram-sms-relay.apk telegram-sms-relay.apk.sha256
